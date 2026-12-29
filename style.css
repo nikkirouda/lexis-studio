@@ -237,3 +237,14 @@ details summary{cursor:pointer;font-weight:800;color:var(--pink-deep)}
 #trendTabs button{flex:1 0 auto;padding:8px 12px;white-space:nowrap}
 .list .t[data-editcheck]{cursor:pointer}
 button.chip{cursor:pointer}
+
+/* meals tab (v0.4.0) */
+nav.bottom button{flex:1 1 0;min-width:0;padding:6px 2px;font-size:.64rem}
+.card.today{border:2px solid var(--pink)}
+.shop label{display:flex;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);font-weight:700;cursor:pointer}
+.shop label:last-child{border-bottom:0}
+.shop input{width:24px;height:24px;flex:0 0 24px;accent-color:var(--pink)}
+.shop label.done span{text-decoration:line-through;color:var(--muted);font-weight:600}
+#mealsBody .list li{align-items:flex-start}
+#mealsBody .list .t span{font-size:.92rem;color:var(--ink)}
+#mealsBody .list .t b{font-size:.74rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}

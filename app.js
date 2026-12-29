@@ -1,6 +1,6 @@
 /* Lexi's Studio — a private fitness tracker. No data in this file, ever. */
 'use strict';
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 const LS_KEY = 'lexi.studio.v1';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -73,18 +73,31 @@ function cleanRoutines(rs) {
   }));
 }
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/, PATH_RE = /^[\w-]+(\/[\w-]+)*$/;
+/* The meal plan (v0.4.0) is a file the app only reads: mealplan.json in the vault. Same hygiene as
+   everything else: shapes checked, sizes capped, text escaped where shown. */
+function cleanPlan(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  const c = cleanValue(p, 'plan'); const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
+  const list = (v, n) => Array.isArray(v) ? v.filter(x => x && typeof x === 'object').slice(0, n) : [];
+  const days = list(c.days, 14).map(d => ({ name: str(d.name, 40), meals: list(d.meals, 8).map(m => ({ slot: str(m.slot, 20), text: str(m.text, 300) })).filter(m => m.text) })).filter(d => d.name && d.meals.length);
+  const shopping = list(c.shopping, 20).map(s => ({ name: str(s.name, 60), items: list(s.items, 80).map(i => ({ text: str(i.text, 200) })).filter(i => i.text) })).filter(s => s.name && s.items.length);
+  if (!days.length && !shopping.length) return null;
+  return { id: str(c.id, 64) || 'plan', name: str(c.name, 100) || 'Meal plan', note: str(c.note, 600), updatedAt: str(c.updatedAt, 40), days, shopping, tips: list(c.tips, 10).map(t => ({ text: str(t.text, 400) })).filter(t => t.text) };
+}
+
 
 /* ---------- state ---------- */
 const defaults = () => ({
   months: {},
   settings: { goal: { low: null, high: null, date: null, waist: null }, treatBudget: null, weekStart: 1, celebrate: true, theme: 'auto', routines: [], updatedAt: null },
   sync: { token: '', repo: 'nikkirouda/lexis-data', path: 'data', shas: {}, dirty: {}, settingsDirty: false, lastSync: null, lastError: null },
-  live: null, badgesSeen: [], prCount: 0, lastView: 'home'
+  live: null, badgesSeen: [], prCount: 0, lastView: 'home',
+  plan: null, planTicks: {}, planTab: 'week'
 });
 let state = defaults();
 let PROGRAM = null, FOODS = [];
 function load() {
-  try { const raw = localStorage.getItem(LS_KEY); if (raw) { const s = JSON.parse(raw); state = Object.assign(defaults(), s); state.settings = Object.assign(defaults().settings, s.settings || {}); state.settings.goal = Object.assign(defaults().settings.goal, (s.settings || {}).goal || {}); state.sync = Object.assign(defaults().sync, s.sync || {}); state.months = cleanMonths(state.months); state.settings = cleanSettings(state.settings); if (!REPO_RE.test(state.sync.repo || '')) state.sync.repo = defaults().sync.repo; if (!PATH_RE.test(state.sync.path || '')) state.sync.path = defaults().sync.path; if (!state.sync.token && state.sync.repo === 'nikkirouda/household') { state.sync.repo = 'nikkirouda/lexis-data'; state.sync.path = 'data'; state.sync.shas = {}; } } } catch (e) { console.warn('load failed', e); }
+  try { const raw = localStorage.getItem(LS_KEY); if (raw) { const s = JSON.parse(raw); state = Object.assign(defaults(), s); state.settings = Object.assign(defaults().settings, s.settings || {}); state.settings.goal = Object.assign(defaults().settings.goal, (s.settings || {}).goal || {}); state.sync = Object.assign(defaults().sync, s.sync || {}); state.months = cleanMonths(state.months); state.settings = cleanSettings(state.settings); state.plan = cleanPlan(state.plan); if (!state.planTicks || typeof state.planTicks !== 'object' || Array.isArray(state.planTicks)) state.planTicks = {}; if (state.planTab !== 'shop') state.planTab = 'week'; if (!REPO_RE.test(state.sync.repo || '')) state.sync.repo = defaults().sync.repo; if (!PATH_RE.test(state.sync.path || '')) state.sync.path = defaults().sync.path; if (!state.sync.token && state.sync.repo === 'nikkirouda/household') { state.sync.repo = 'nikkirouda/lexis-data'; state.sync.path = 'data'; state.sync.shas = {}; } } } catch (e) { console.warn('load failed', e); }
 }
 function persist() { try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { toast('Could not save on this device: ' + e.message); } }
 
@@ -234,6 +247,7 @@ async function syncAll(manual) {
     const rs = await ghGet('settings.json'); const ls = state.settings;
     if (rs && (!ls.updatedAt || (rs.data.updatedAt || '') > ls.updatedAt) && !state.sync.settingsDirty) { state.settings = cleanSettings(rs.data); applyTheme(); }
     else if (state.sync.settingsDirty || !rs) { await ghPut('settings.json', state.settings, rs && rs.sha, 'Studio: settings'); state.sync.settingsDirty = false; }
+    const mp = await ghGet('mealplan.json'); state.plan = mp ? cleanPlan(mp.data) : null;
     state.sync.lastSync = nowISO(); state.sync.lastError = null; persist(); setSyncUI(); render();
     if (manual) toast('Synced to your vault ✓');
   } catch (e) {
@@ -664,6 +678,33 @@ function finishLive() {
   };
 }
 
+/* ---------- MEALS (plan and shopping list, read from the vault) ---------- */
+const SLOTS = { breakfast: ['🍳', 'Breakfast'], lunch: ['🥗', 'Lunch'], dinner: ['🍽️', 'Dinner'], snack: ['🥜', 'Snack'] };
+const tickKey = (p, si, ii) => `${p.id}|${si}|${ii}`;
+function renderMeals() {
+  const p = state.plan, el = $('#mealsBody');
+  if (!p) { el.innerHTML = `<div class="card"><h2>Meals</h2><p class="sub">No meal plan yet. When one is added to your vault it shows up here after the next sync.</p>${state.sync.token ? '<button class="btn sm" id="mpSync">Sync now</button>' : ''}</div>`; const b = $('#mpSync'); if (b) b.onclick = () => syncAll(true); return; }
+  Object.keys(state.planTicks).forEach(k => { if (!k.startsWith(p.id + '|')) delete state.planTicks[k]; });
+  const tab = state.planTab === 'shop' ? 'shop' : 'week';
+  let html = `<div class="card"><h2>${esc(p.name)}</h2>${p.note ? `<p class="sub">${esc(p.note)}</p>` : ''}<div class="tabs" style="margin-bottom:0"><button data-mt="week" class="${tab === 'week' ? 'on' : ''}">This week</button><button data-mt="shop" class="${tab === 'shop' ? 'on' : ''}">Shopping list</button></div></div>`;
+  if (tab === 'week') {
+    const wd = new Date().toLocaleDateString('en-US', { weekday: 'short' }).toLowerCase(); const ti = p.days.findIndex(d => d.name.toLowerCase().startsWith(wd));
+    const order = p.days.map((d, i) => i); if (ti > 0) order.push(...order.splice(0, ti));
+    html += order.map(di => { const d = p.days[di], today = di === ti; return `<div class="card${today ? ' today' : ''}"><div class="row spread"><h2>${esc(d.name)}</h2>${today ? '<span class="pill neon">today</span>' : ''}</div><ul class="list">${d.meals.map((m, mi) => { const s = SLOTS[m.slot] || ['🍴', m.slot || 'Meal']; return `<li><span class="ico">${s[0]}</span><div class="t"><b>${esc(s[1])}</b><span>${esc(m.text)}</span></div><button class="btn sm ghost" data-logmeal="${di}:${mi}">Log</button></li>`; }).join('')}</ul></div>`; }).join('');
+    if (p.tips.length) html += `<div class="card"><h2>Notes</h2>${p.tips.map(t => `<p class="small">${esc(t.text)}</p>`).join('')}</div>`;
+  } else {
+    let total = 0, done = 0;
+    const secs = p.shopping.map((s, si) => { const rows = s.items.map((it, ii) => { const on = !!state.planTicks[tickKey(p, si, ii)]; total++; if (on) done++; return `<label class="${on ? 'done' : ''}"><input type="checkbox" data-tick="${si}:${ii}" ${on ? 'checked' : ''}><span>${esc(it.text)}</span></label>`; }).join(''); const n = s.items.filter((it, ii) => state.planTicks[tickKey(p, si, ii)]).length; return `<div class="card shop"><div class="row spread"><h2>${esc(s.name)}</h2><span class="pill">${n} of ${s.items.length}</span></div>${rows}</div>`; }).join('');
+    html += `<div class="card"><div class="row spread"><span class="small muted">${done} of ${total} in the basket</span><div class="row"><button class="btn sm ghost" id="mpCopy">Copy what's left</button><button class="btn sm ghost" id="mpClear">Clear ticks</button></div></div></div>` + secs;
+  }
+  el.innerHTML = html;
+  $$('#mealsBody [data-mt]').forEach(b => b.onclick = () => { state.planTab = b.dataset.mt; persist(); renderMeals(); });
+  $$('#mealsBody [data-logmeal]').forEach(b => b.onclick = () => { const [di, mi] = b.dataset.logmeal.split(':').map(Number); const m = (p.days[di] || { meals: [] }).meals[mi]; if (!m) return; const k = todayKey(), dd = day(k, true); dd.meals.push({ id: uid(), t: timeNow(), text: m.text.slice(0, 200), foodId: null, qty: 1, kcal: 0, treat: false, verified: false }); touchDay(k); toast("On today's plates ✓"); checkBadges(); });
+  $$('#mealsBody [data-tick]').forEach(c => c.onchange = () => { const [si, ii] = c.dataset.tick.split(':').map(Number); const k = tickKey(p, si, ii); if (c.checked) state.planTicks[k] = true; else delete state.planTicks[k]; persist(); renderMeals(); });
+  const cp = $('#mpCopy'); if (cp) cp.onclick = () => { const txt = p.shopping.map((s, si) => { const left = s.items.filter((it, ii) => !state.planTicks[tickKey(p, si, ii)]); return left.length ? s.name + '\n' + left.map(i => '- ' + i.text).join('\n') : ''; }).filter(Boolean).join('\n\n') || 'Everything is ticked.'; const ok = () => toast('Copied ✓'); if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(ok, () => showSummaryText(txt)); else showSummaryText(txt); };
+  const cl = $('#mpClear'); if (cl) cl.onclick = () => { if (!confirm('Clear every tick?')) return; state.planTicks = {}; persist(); renderMeals(); };
+}
+
 /* ---------- TRENDS ---------- */
 let trendTab = 'weight', trendRange = 90, liftKey = 'leg-press';
 $$('#trendTabs button').forEach(b => b.onclick = () => { trendTab = b.dataset.t; $$('#trendTabs button').forEach(x => x.classList.toggle('on', x === b)); renderTrends(); });
@@ -781,7 +822,7 @@ function bindSettings() {
 /* ---------- render + init ---------- */
 function render() {
   const v = $$('.view').find(x => x.classList.contains('active')).id.replace('view-', '');
-  if (v === 'home') renderHome(); if (v === 'log') renderLog(); if (v === 'gym') renderGym(); if (v === 'trends') renderTrends(); if (v === 'me') renderMe(); if (v === 'settings') renderSettings();
+  if (v === 'home') renderHome(); if (v === 'log') renderLog(); if (v === 'gym') renderGym(); if (v === 'meals') renderMeals(); if (v === 'trends') renderTrends(); if (v === 'me') renderMe(); if (v === 'settings') renderSettings();
   setSyncUI();
 }
 async function init() {
